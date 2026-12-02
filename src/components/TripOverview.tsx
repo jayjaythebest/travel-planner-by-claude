@@ -871,7 +871,11 @@ export function TripOverview({
               <a key={d.id} href={d.url} target="_blank" rel="noopener noreferrer"
                 className="flex items-center gap-2 text-xs text-zinc-700 hover:text-sky-700 py-0.5">
                 <span className="text-[10px] text-zinc-400 tabular-nums w-10 flex-shrink-0">{format(parseISO(d.date), 'M/d')}</span>
-                <span className="truncate flex-1">{d.title}{d.passenger && <span className="text-zinc-400"> · {d.passenger}</span>}</span>
+                <span className="truncate flex-1">{d.title}{d.passenger && <span className="text-zinc-400"> · {d.passenger}</span>}
+                  {/* One email often carries several PDFs (voucher, receipt) that share title and passenger. */}
+                  {trip.documents!.some(o => o !== d && o.title === d.title && o.passenger === d.passenger)
+                    && <span className="text-zinc-400"> · {d.name.replace(/\.pdf$/i, '')}</span>}
+                </span>
                 {d.confirmation && <span className="text-[10px] text-zinc-400 flex-shrink-0">#{d.confirmation}</span>}
               </a>
             ))}
