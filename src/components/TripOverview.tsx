@@ -28,6 +28,7 @@ import { IdeaStash, isInReservations, isBookable, resNote, CATEGORY_META } from 
 import { Section, useCollapsed, useForceOpen, ForceOpen } from './Section';
 import { TransportPlanner, transportLegs } from './TransportPlanner';
 import { TripRecap } from './TripRecap';
+import { TripJournal } from './TripJournal';
 import { doc, updateDoc } from 'firebase/firestore';
 import { db } from '../services/firebase';
 import { t, useLang, getLang } from '../i18n';
@@ -562,6 +563,9 @@ export function TripOverview({
         ? { label: t('旅程進行中'), tone: 'bg-emerald-50 text-emerald-600 border-emerald-100' }
         : { label: t('已完成'), tone: 'bg-zinc-100 text-zinc-400 border-zinc-200' };
 
+  // After the last day the overview turns from a to-do list into a journal.
+  const ended = todayStr > trip.end_date;
+
   const windows = freeWindows(trip, activities);
   const suggestedByDate = Object.fromEntries(
     (trip.suggested_plan?.days ?? []).map(d => [d.date, d] as const),
@@ -765,8 +769,20 @@ export function TripOverview({
         />
       </div>
 
+      {ended && (
+        <TripJournal
+          trip={trip}
+          dates={dates}
+          activities={activities}
+          accommodations={accommodations}
+          ideas={ideas}
+          onManage={() => setTab('recap')}
+          onJumpToDay={onJumpToDay}
+        />
+      )}
+
       {/* ── Health checks ── */}
-      {warnings.length > 0 && (
+      {!ended && warnings.length > 0 && (
         <div className="bg-amber-50/60 border border-amber-100 rounded-2xl p-3 space-y-2">
           <div className="flex items-center gap-1.5 text-amber-700">
             <AlertTriangle size={11} />
@@ -790,7 +806,7 @@ export function TripOverview({
       )}
 
       {/* ── Checklist progress ── */}
-      {checklist.length > 0 && (
+      {!ended && checklist.length > 0 && (
         <button
           onClick={() => onJumpToDay(dates[0])}
           className="w-full bg-white rounded-2xl border border-zinc-200 p-3.5 text-left hover:border-zinc-300 transition-colors"

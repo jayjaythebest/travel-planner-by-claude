@@ -602,4 +602,12 @@ const EN: Record<string, string> = {
   '不是這個行程': 'Not this plan item',
   '隱藏這個地點': 'Hide this place',
   '這天只有住宿與交通的停留點': 'Only hotel and transit stops this day',
+  '{days} 天，去了 {places} 個地方、吃了 {food} 家': '{days} days, {places} places, {food} meals out',
+  '，約 {km} 公里': ', ~{km} km',
+  '管理足跡': 'Manage stops',
+  '匯入實際足跡': 'Import real stops',
+  '目前依原訂行程整理；匯入 Google 地圖時間軸後會換成實際去過的地方。': 'Built from the plan for now; import your Google Maps Timeline to show where you actually went.',
+  '自由活動': 'Free day',
+  '（原訂 {name}）': '(planned: {name})',
+  '原訂行程': 'From the plan',
 };
