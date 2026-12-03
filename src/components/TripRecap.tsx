@@ -176,9 +176,9 @@ export function TripRecap({
         {helpOpen && (
           <div className="text-[11px] text-zinc-600 leading-relaxed space-y-1.5 bg-zinc-50 rounded-xl p-3">
             <p><b>Android</b>：{t('設定 → 位置 → 位置資訊服務 → 時間軸 → 匯出時間軸資料，存成 Timeline.json。')}</p>
-            <p><b>iPhone</b>：{t('Google 地圖 App → 右上頭像 → 你的時間軸 → 右上 ⋯ → 位置和隱私設定 → 匯出時間軸資料。')}</p>
+            <p><b>iPhone</b>：{t('Google 地圖 App → 右上頭像 → 設定 → 位置與隱私權 → 匯出時間軸資料 → 儲存到檔案。')}</p>
             <p>{t('舊的 Google Takeout「Semantic Location History」每月檔案也可以，一次選多個。')}</p>
-            <p className="text-zinc-400">{t('檔案只在這個瀏覽器裡解析：只留下旅行日期內的停留點，移動路徑、住家與公司都不會上傳。')}</p>
+            <p className="text-zinc-400">{t('檔案在這個瀏覽器裡解析，移動路徑不會上傳。旅行日期內的停留點會存到雲端，旅伴看得到；地點代號會傳給 Google 查店名。只有 Google 標記為住家或公司的地點會濾掉。')}</p>
           </div>
         )}
       </div>
