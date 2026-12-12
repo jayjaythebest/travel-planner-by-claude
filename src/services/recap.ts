@@ -26,6 +26,13 @@ export interface RawVisit {
   end: string;
   level: number;
   semantic?: string;
+  /** Google's own 0–1 confidence that this is the right place, not just a place nearby. */
+  confidence?: number;
+  /**
+   * Where the phone was on arriving and on leaving. lat/lng above are the named
+   * place's, so when the name is a wrong guess only these say where the stop was.
+   */
+  gps?: { lat: number; lng: number }[];
 }
 
 const num = (v: unknown) => (v == null || v === '' ? undefined : Number(v));
@@ -48,7 +55,24 @@ function fromOnDevice(seg: any): RawVisit | null {
     end: seg.endTime,
     level: Number(v.hierarchyLevel) || 0,
     semantic: c.semanticType,
+    confidence: num(c.probability),
   };
+}
+
+/** On-device segments to stops, each with the ends of the journeys either side of it. */
+function onDeviceVisits(segs: any[]): RawVisit[] {
+  const near = (a: string, b: string) => Math.abs(Date.parse(a) - Date.parse(b)) <= 5 * 60_000;
+  const point = (p: any) => parseLatLng(typeof p === 'string' ? p : p?.latLng);
+  const moves = segs.filter(s => s?.activity && s.startTime && s.endTime);
+  return segs.flatMap(seg => {
+    const v = fromOnDevice(seg);
+    if (!v) return [];
+    const gps = [
+      ...moves.filter(m => near(m.endTime, v.start)).map(m => point(m.activity.end)),
+      ...moves.filter(m => near(m.startTime, v.end)).map(m => point(m.activity.start)),
+    ].filter((p): p is { lat: number; lng: number } => p.lat != null && p.lng != null);
+    return [{ ...v, gps }];
+  });
 }
 
 function fromTakeout(pv: any, level: number): RawVisit[] {
@@ -76,8 +100,8 @@ function fromTakeout(pv: any, level: number): RawVisit[] {
 /** Every stop in one export file. Throws when the file is none of the known shapes. */
 export function parseTimeline(json: unknown): RawVisit[] {
   const root: any = json;
-  if (Array.isArray(root)) return root.map(fromOnDevice).filter(Boolean) as RawVisit[];
-  if (Array.isArray(root?.semanticSegments)) return root.semanticSegments.map(fromOnDevice).filter(Boolean) as RawVisit[];
+  if (Array.isArray(root)) return onDeviceVisits(root);
+  if (Array.isArray(root?.semanticSegments)) return onDeviceVisits(root.semanticSegments);
   if (Array.isArray(root?.timelineObjects)) {
     return root.timelineObjects.flatMap((o: any) => (o.placeVisit ? fromTakeout(o.placeVisit, 0) : []));
   }
@@ -152,7 +176,10 @@ export async function placeInfo(placeId: string, lang: 'zh' | 'en'): Promise<Pla
     },
   ).catch(() => null);
   if (!res?.ok) return null;
-  const p = await res.json();
+  return toInfo(await res.json());
+}
+
+function toInfo(p: any): PlaceInfo {
   const types: string[] = [p.primaryType, ...(p.types || [])].filter(Boolean);
   return {
     name: p.displayName?.text || '',
@@ -162,6 +189,93 @@ export async function placeInfo(placeId: string, lang: 'zh' | 'en'): Promise<Pla
     maps_url: p.googleMapsUri,
     category: types.some(t => TRANSIT.test(t)) && !types.some(t => /restaurant|cafe|store/.test(t)) ? 'transit' : placeCategory(types),
   };
+}
+
+/** The planned activity's own place, searched by name around a point. Null when the hit is some other place. */
+async function findPlanned(a: Activity, at: { lat: number; lng: number }): Promise<(PlaceInfo & { place_id: string }) | null> {
+  const key = import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined;
+  if (!key) return null;
+  const res = await fetch('https://places.googleapis.com/v1/places:searchText', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Goog-Api-Key': key,
+      'X-Goog-FieldMask': 'places.id,places.displayName,places.formattedAddress,places.location,places.primaryType,places.types,places.googleMapsUri',
+    },
+    body: JSON.stringify({
+      textQuery: a.activity,
+      maxResultCount: 1,
+      locationBias: { circle: { center: { latitude: at.lat, longitude: at.lng }, radius: 500 } },
+    }),
+    signal: AbortSignal.timeout(8000),
+  }).catch(() => null);
+  if (!res?.ok) return null;
+  const p = (await res.json()).places?.[0];
+  if (!p) return null;
+  const info = { ...toInfo(p), place_id: p.id as string };
+  // "Light dinner near the Airbnb" always finds some restaurant; only a hit by that name counts.
+  return sameplace(a, info) ? info : null;
+}
+
+const toPlanned = (a: Activity, p: PlaceInfo & { place_id: string }): NonNullable<RecapVisit['planned']> =>
+  clean({ activity_id: a.id, name: p.name, category: p.category, place_id: p.place_id, maps_url: p.maps_url });
+
+/** For a pairing made by hand: the planned place's details, or just its name when Places does not know it. */
+export async function plannedPlace(a: Activity, v: RecapVisit): Promise<NonNullable<RecapVisit['planned']>> {
+  const p = v.lat != null && v.lng != null ? await findPlanned(a, { lat: v.lat, lng: v.lng }) : null;
+  return p ? toPlanned(a, p) : clean({ activity_id: a.id, name: a.activity, category: v.category, maps_url: a.map_url || undefined });
+}
+
+/** Above this Google's name is trusted over the plan. */
+const SURE = 0.6;
+const PLANNED_WITHIN_KM = 0.2;
+
+/**
+ * Which planned place each doubtful stop really was. In a dense street Google
+ * often names a neighbour (a bar came back as the roundabout 170 m away, at 21%
+ * confidence); when the phone was beside a place planned for about that hour,
+ * the plan is the better guess. Keyed by visit id.
+ */
+export async function resolvePlanned(
+  visits: { visit: RecapVisit; raw: RawVisit }[],
+  activities: Activity[],
+): Promise<Map<string, NonNullable<RecapVisit['planned']>>> {
+  const open = activities.filter(
+    a => a.start_time && !a.is_flight && !a.transfer_of && !visits.some(({ visit: v }) => v.date === a.date && sameplace(a, v)),
+  );
+  const pairs = visits.flatMap(({ visit: v, raw }) => {
+    if (raw.confidence == null || raw.confidence >= SURE) return [];
+    if (activities.some(a => a.date === v.date && sameplace(a, v))) return [];
+    // The journey ends can be a few blocks early or late, so the named place's own spot counts too.
+    const points = [...(raw.gps ?? []), ...(v.lat != null && v.lng != null ? [{ lat: v.lat, lng: v.lng }] : [])];
+    if (!points.length) return [];
+    return open
+      .filter(a => a.date === v.date && (overlap(a, v) > 0 || Math.abs(mins(a.start_time) - mins(v.start)) <= 90))
+      .map(a => ({ a, v, points }));
+  });
+  const hits = (
+    await pool(pairs, 6, async ({ a, v, points }) => {
+      const p = await findPlanned(a, points[0]);
+      if (p?.lat == null || p.lng == null) return null;
+      const km = Math.min(...points.map(g => kmBetween(g, { lat: p.lat!, lng: p.lng! })));
+      return km <= PLANNED_WITHIN_KM ? { a, v, p, km } : null;
+    })
+  ).filter(h => h !== null);
+  const out = new Map<string, NonNullable<RecapVisit['planned']>>();
+  const used = new Set<string>();
+  for (const { a, v, p } of hits.sort((x, y) => x.km - y.km)) {
+    if (out.has(v.id) || used.has(a.id)) continue;
+    out.set(v.id, toPlanned(a, p));
+    used.add(a.id);
+  }
+  return out;
+}
+
+/** The stop as it should be shown: under the planned place's name when it was found to be that. */
+export function resolved(v: RecapVisit): RecapVisit {
+  if (!v.planned || v.activity_id === null) return v;
+  const { activity_id, ...place } = v.planned;
+  return { ...v, maps_url: undefined, place_id: undefined, ...place, activity_id };
 }
 
 /** Runs `fn` over `items` with at most `n` in flight. */
@@ -208,7 +322,7 @@ const norm = (s: string) =>
 const GENERIC = /^(the|and|museum|museu|museo|musée|restaurant|restaurante|ristorante|cafe|café|caffè|coffee|bar|park|parc|parque|church|iglesia|basilica|cathedral|catedral|market|mercado|mercat|station|estación|hotel|plaza|plaça|tour|visit|lunch|dinner|del|las|los)$/;
 
 /** Whether a planned activity and a stop are the same place, by name or by a Maps link holding its id. */
-export function sameplace(a: Activity, v: RecapVisit): boolean {
+export function sameplace(a: Activity, v: { name: string; place_id?: string }): boolean {
   if (v.place_id && a.map_url?.includes(v.place_id)) return true;
   const x = norm(a.activity);
   const y = norm(v.name);
@@ -250,7 +364,7 @@ export function compareDay(date: string, activities: Activity[], visits: RecapVi
   const planned = activities
     .filter(a => a.date === date && !a.is_flight && !a.transfer_of)
     .sort((a, b) => (a.start_time || '').localeCompare(b.start_time || ''));
-  const stops = visits.filter(v => v.date === date && !v.hidden);
+  const stops = visits.filter(v => v.date === date && !v.hidden).map(resolved);
   const items: RecapItem[] = [];
   const usedA = new Set<string>();
   const usedV = new Set<string>();
@@ -302,13 +416,17 @@ export function dayKm(visits: RecapVisit[]): number {
     const a = visits[i - 1];
     const b = visits[i];
     if (a.lat == null || b.lat == null) continue;
-    const r = Math.PI / 180;
-    const dLat = (b.lat - a.lat) * r;
-    const dLng = (b.lng! - a.lng!) * r;
-    const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLng / 2) ** 2;
-    km += 2 * 6371 * Math.asin(Math.sqrt(h));
+    km += kmBetween({ lat: a.lat, lng: a.lng! }, { lat: b.lat, lng: b.lng! });
   }
   return km;
+}
+
+function kmBetween(a: { lat: number; lng: number }, b: { lat: number; lng: number }): number {
+  const r = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * r;
+  const dLng = (b.lng - a.lng) * r;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLng / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.sqrt(h));
 }
 
 /** Firestore rejects `undefined` fields; drop them. */

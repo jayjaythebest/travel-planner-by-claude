@@ -7,7 +7,7 @@ import { Trip, Activity, RecapVisit } from '../types';
 import { cn, TIMEZONE_MAP } from '../utils';
 import { t, useLang, getLang } from '../i18n';
 import { CATEGORY_META } from './IdeaStash';
-import { parseTimeline, tripStops, placeInfo, pool, compareDay, isFood, isBackground, dayKm, clean, RecapDay, RecapItem } from '../services/recap';
+import { parseTimeline, tripStops, placeInfo, pool, compareDay, isFood, isBackground, dayKm, clean, resolvePlanned, plannedPlace, resolved, RecapDay, RecapItem } from '../services/recap';
 
 type Recap = NonNullable<Trip['recap']>;
 
@@ -90,6 +90,9 @@ export function TripRecap({
         });
       });
 
+      setBusy(t('對照計畫中的地點…'));
+      const planned = await resolvePlanned(mine.map((visit, i) => ({ visit, raw: stops[i].raw })), activities);
+
       await onSave(prev => {
         const old = new Map(prev.visits.map(v => [v.id, v]));
         const others = prev.visits.filter(v => v.by !== uid);
@@ -100,7 +103,9 @@ export function TripRecap({
           .filter(v => !dup(v))
           .map(v => {
             const o = old.get(v.id);
-            return o ? clean({ ...v, activity_id: o.activity_id, hidden: o.hidden }) : v;
+            // A pairing made by hand outlives what this import worked out.
+            const p = o?.activity_id ? o.planned : planned.get(v.id);
+            return clean({ ...v, planned: p, activity_id: o?.activity_id, hidden: o?.hidden });
           });
         return { visits: [...others, ...merged], imported: { ...prev.imported, [uid]: new Date().toISOString() } };
       });
@@ -116,6 +121,11 @@ export function TripRecap({
   const patchVisit = (id: string, patch: Partial<RecapVisit>) =>
     onSave(prev => ({ ...prev, visits: prev.visits.map(v => (v.id === id ? clean({ ...v, ...patch }) : v)) }));
 
+  const pinVisit = async (v: RecapVisit, a: Activity) => {
+    const planned = await plannedPlace(a, v);
+    await patchVisit(v.id, { activity_id: a.id, planned });
+  };
+
   const removeMine = () => {
     if (!confirm(t('刪除你匯入的所有足跡？其他旅伴匯入的不受影響。'))) return;
     onSave(prev => {
@@ -125,7 +135,7 @@ export function TripRecap({
   };
 
   // ── Totals ──
-  const shown = visits.filter(v => !v.hidden && !isBackground(v));
+  const shown = visits.filter(v => !v.hidden).map(resolved).filter(v => !isBackground(v));
   const places = new Set(shown.map(v => v.place_id || v.id)).size;
   const food = shown.filter(v => isFood(v.category)).sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
   const counted = days.filter(d => d.hasData).flatMap(d => d.items);
@@ -192,6 +202,7 @@ export function TripRecap({
           km={dayKm(visits.filter(v => v.date === d.date && !v.hidden))}
           onJump={() => onJumpToDay(d.date)}
           onPatch={patchVisit}
+          onPin={pinVisit}
         />
       ))}
 
@@ -262,6 +273,7 @@ function DayCard({
   km,
   onJump,
   onPatch,
+  onPin,
 }: {
   day: RecapDay;
   index: number;
@@ -269,6 +281,7 @@ function DayCard({
   km: number;
   onJump: () => void;
   onPatch: (id: string, patch: Partial<RecapVisit>) => Promise<void>;
+  onPin: (v: RecapVisit, a: Activity) => Promise<void>;
 }) {
   const unpaired = day.items.filter((i): i is Extract<RecapItem, { kind: 'skipped' }> => i.kind === 'skipped').map(i => i.activity);
   const dayActs = activities.filter(a => a.date === day.date && !a.is_flight && !a.transfer_of);
@@ -314,13 +327,21 @@ function DayCard({
                     )}
                   </div>
                   {item.kind === 'swapped' && (
-                    <p className="text-[10px] text-zinc-400 truncate">{t('原訂')}：<span className="line-through">{item.activity.activity}</span></p>
+                    <p className="text-[10px] text-zinc-400 flex items-center gap-1.5">
+                      <span className="truncate">{t('原訂')}：<span className="line-through">{item.activity.activity}</span></span>
+                      <button onClick={() => onPin(item.visit, item.activity)} className="flex-shrink-0 font-bold text-sky-700 hover:underline">
+                        {t('其實有去')}
+                      </button>
+                    </p>
                   )}
                   {late && <p className="text-[10px] text-zinc-400">{t('原訂 {time}', { time: item.activity.start_time })}</p>}
                   {item.kind === 'extra' && unpaired.length > 0 && (
                     <select
                       value=""
-                      onChange={e => e.target.value && onPatch(item.visit.id, { activity_id: e.target.value })}
+                      onChange={e => {
+                        const a = unpaired.find(x => x.id === e.target.value);
+                        if (a) onPin(item.visit, a);
+                      }}
                       className="mt-0.5 text-[10px] text-zinc-500 bg-transparent border border-zinc-200 rounded-md px-1 py-0.5 max-w-full"
                     >
                       <option value="">{t('其實是計畫中的…')}</option>

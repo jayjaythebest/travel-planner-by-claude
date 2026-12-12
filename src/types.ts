@@ -135,6 +135,12 @@ export interface RecapVisit {
    * automatic match; absent leaves it to the matcher.
    */
   activity_id?: string | null;
+  /**
+   * The planned place this stop really was, when Google named a neighbour
+   * instead. Shown in place of the fields above unless `activity_id` is null,
+   * so unlinking brings Google's own answer back.
+   */
+  planned?: { activity_id: string; name: string; category: RecapCategory; place_id?: string; maps_url?: string };
   hidden?: boolean;
   /** Whose timeline it came from. */
   by: string;

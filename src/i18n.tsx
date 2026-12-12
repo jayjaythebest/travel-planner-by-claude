@@ -599,6 +599,8 @@ const EN: Record<string, string> = {
   '原訂': 'Planned',
   '原訂 {time}': 'Planned {time}',
   '其實是計畫中的…': 'Actually the planned…',
+  '其實有去': 'I did go here',
+  '對照計畫中的地點…': 'Checking against the plan…',
   '不是這個行程': 'Not this plan item',
   '隱藏這個地點': 'Hide this place',
   '這天只有住宿與交通的停留點': 'Only hotel and transit stops this day',
