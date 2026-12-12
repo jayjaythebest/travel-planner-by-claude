@@ -1,11 +1,12 @@
 import React from 'react';
 import { BookOpen, Utensils, MapPin, BedDouble, ChevronRight, Footprints } from 'lucide-react';
 import { format, parseISO } from 'date-fns';
-import { Trip, Activity, Accommodation, Idea, RecapVisit } from '../types';
+import { Trip, Activity, Accommodation, Idea } from '../types';
 import { cn } from '../utils';
 import { t, useLang, getLang } from '../i18n';
 import { CATEGORY_META } from './IdeaStash';
-import { compareDay, isFood, dayKm } from '../services/recap';
+import { dayKm } from '../services/recap';
+import { Entry, Kind, journalDays, mealLabel } from '../services/journal';
 
 /**
  * The post-trip overview: one card per day saying where everyone went and
@@ -14,87 +15,7 @@ import { compareDay, isFood, dayKm } from '../services/recap';
  * journal, marked as the plan rather than what happened.
  */
 
-type Kind = 'food' | 'cafe' | 'bar' | 'sight';
-interface Entry {
-  key: string;
-  time: string;
-  name: string;
-  kind: Kind;
-  url?: string;
-  /** Set on food: 早餐／午餐／… */
-  meal?: string;
-  /** What it replaced, for a stop that took a planned slot. */
-  replaced?: string;
-  extra?: boolean;
-}
-
-const MEAL_PREFIX = /^\s*(早餐|早午餐|午餐|下午茶|晚餐|宵夜|點心|breakfast|brunch|lunch|dinner|tea)\s*[:：@\-–]\s*/i;
-const FOOD_WORD = /早餐|早午餐|午餐|晚餐|宵夜|餐廳|咖啡|甜點|酒吧|cafe|café|coffee|restaurant|breakfast|brunch|lunch|dinner|bar\b|taquer|tacos|cantina|bistro|bakery|panader/i;
-
-const MEAL_EN: Record<string, string> = { 早餐: 'Breakfast', 早午餐: 'Brunch', 午餐: 'Lunch', 下午茶: 'Afternoon', 晚餐: 'Dinner', 宵夜: 'Late night', 咖啡: 'Coffee', 小酌: 'Drinks' };
-
-function mealOf(kind: Kind, time: string): string {
-  if (kind === 'bar') return '小酌';
-  const m = Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5) || 0);
-  if (kind === 'cafe') return m < 11 * 60 ? '早餐' : '咖啡';
-  if (m < 11 * 60) return '早餐';
-  if (m < 15 * 60 + 30) return '午餐';
-  if (m < 17 * 60 + 30) return '下午茶';
-  if (m < 22 * 60) return '晚餐';
-  return '宵夜';
-}
-
-const kindOfVisit = (v: RecapVisit): Kind =>
-  v.category === 'restaurant' ? 'food' : v.category === 'cafe' ? 'cafe' : v.category === 'bar' ? 'bar' : 'sight';
-
-function kindOfActivity(a: Activity, ideas: Idea[]): Kind {
-  const c = a.idea_id ? ideas.find(i => i.id === a.idea_id)?.category : undefined;
-  if (c === 'restaurant') return 'food';
-  if (c === 'cafe') return 'cafe';
-  if (c === 'bar') return 'bar';
-  if (c) return 'sight';
-  return FOOD_WORD.test(a.activity) ? (/咖啡|cafe|café|coffee/i.test(a.activity) ? 'cafe' : 'food') : 'sight';
-}
-
-function entriesFor(date: string, activities: Activity[], visits: RecapVisit[], ideas: Idea[]): { entries: Entry[]; actual: boolean } {
-  const day = compareDay(date, activities, visits);
-  const out: Entry[] = [];
-  if (day.hasData) {
-    for (const i of day.items) {
-      if (i.kind === 'skipped') continue;
-      const v = i.visit;
-      const kind = kindOfVisit(v);
-      const explicit = i.kind !== 'extra' ? i.activity.activity.match(MEAL_PREFIX)?.[1] : undefined;
-      out.push({
-        key: v.id,
-        time: v.start,
-        name: v.name,
-        kind,
-        url: v.maps_url,
-        meal: kind !== 'sight' ? explicit || mealOf(kind, v.start) : undefined,
-        replaced: i.kind === 'swapped' ? i.activity.activity : undefined,
-        extra: i.kind === 'extra',
-      });
-    }
-    return { entries: out, actual: true };
-  }
-  for (const a of activities.filter(x => x.date === date && !x.is_flight && !x.transfer_of).sort((x, y) => x.start_time.localeCompare(y.start_time))) {
-    const kind = kindOfActivity(a, ideas);
-    const explicit = a.activity.match(MEAL_PREFIX)?.[1];
-    out.push({
-      key: a.id,
-      time: a.start_time,
-      name: a.activity.replace(MEAL_PREFIX, '') || a.activity,
-      kind,
-      url: a.map_url || undefined,
-      meal: kind !== 'sight' ? explicit || mealOf(kind, a.start_time || '12:00') : undefined,
-    });
-  }
-  return { entries: out, actual: false };
-}
-
 const weekday = (d: Date) => (getLang() === 'en' ? format(d, 'EEE') : '週' + '日一二三四五六'[d.getDay()]);
-const mealLabel = (m: string) => (getLang() === 'en' ? MEAL_EN[m] || m : m);
 
 function Name({ e, className }: { e: Entry; className?: string }) {
   return e.url ? (
@@ -130,7 +51,7 @@ export function TripJournal({
 }) {
   useLang();
   const visits = trip.recap?.visits ?? [];
-  const days = dates.map(date => ({ date, ...entriesFor(date, activities, visits, ideas) }));
+  const days = journalDays(dates, activities, visits, ideas);
   const all = days.flatMap(d => d.entries);
   const placeCount = all.filter(e => e.kind === 'sight').length;
   const foodCount = all.filter(e => e.kind !== 'sight').length;

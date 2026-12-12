@@ -29,6 +29,7 @@ import { Section, useCollapsed, useForceOpen, ForceOpen } from './Section';
 import { TransportPlanner, transportLegs } from './TransportPlanner';
 import { TripRecap } from './TripRecap';
 import { TripJournal } from './TripJournal';
+import { TripWrapped } from './TripWrapped';
 import { doc, updateDoc } from 'firebase/firestore';
 import { db } from '../services/firebase';
 import { t, useLang, getLang } from '../i18n';
@@ -734,6 +735,8 @@ export function TripOverview({
           </div>
         </div>
       </motion.div>
+
+      {ended && <TripWrapped trip={trip} dates={dates} activities={activities} ideas={ideas} />}
 
       {/* ── Stats ── */}
       <div className="grid grid-cols-2 gap-2.5">
